@@ -1,6 +1,6 @@
 {
   "name": "capacitor-biometric-lock",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "Lock and unlock an app with biometrics",
   "main": "dist/plugin.cjs.js",
   "module": "dist/esm/index.js",
