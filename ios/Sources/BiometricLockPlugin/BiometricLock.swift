@@ -115,29 +115,75 @@ enum AuthResult {
     private var privacyProtectionWindow: UIWindow?
     private var privacyProtectionVC: PrivacyProtectionViewController?
 
+    private func activeWindowScene() -> UIWindowScene? {
+        if let scene = plugin.bridge?.viewController?.viewIfLoaded?.window?.windowScene {
+            return scene
+        }
+
+        let allScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let appScenes = allScenes.filter { $0.session.role == .windowApplication }
+        let candidates = appScenes.isEmpty ? allScenes : appScenes
+
+        return candidates.first(where: { $0.activationState == .foregroundActive })
+            ?? candidates.first(where: { $0.activationState == .foregroundInactive })
+            ?? candidates.first
+    }
+
     private func showPrivacyProtectionWindowIfNeeded() {
         guard config.enabled, getBiometricMethod() != 0 else { return }
 
-        privacyProtectionWindow = UIWindow(frame: UIScreen.main.bounds)
-        privacyProtectionVC = PrivacyProtectionViewController(appName: config.appName, retryButtonColor: config.retryButtonColor)
-        privacyProtectionWindow?.rootViewController = privacyProtectionVC
-        privacyProtectionWindow?.windowLevel = .alert + 1
-        privacyProtectionWindow?.makeKeyAndVisible()
-        // Set the onRetry closure to handle the retry action
-        privacyProtectionVC?.onRetry = { [weak self] in
+        if let existingWindow = privacyProtectionWindow {
+            existingWindow.isHidden = true
+            existingWindow.rootViewController = nil
+            existingWindow.windowScene = nil
+            privacyProtectionWindow = nil
+            privacyProtectionVC = nil
+        }
+
+        let newWindow: UIWindow
+        if let windowScene = activeWindowScene() {
+            newWindow = UIWindow(windowScene: windowScene)
+        } else {
+            newWindow = UIWindow(frame: UIScreen.main.bounds)
+        }
+
+        let vc = PrivacyProtectionViewController(appName: config.appName, retryButtonColor: config.retryButtonColor)
+        vc.onRetry = { [weak self] in
             self?.authenticate()
+        }
+
+        newWindow.rootViewController = vc
+        newWindow.windowLevel = .alert + 1
+        newWindow.makeKeyAndVisible()
+
+        privacyProtectionWindow = newWindow
+        privacyProtectionVC = vc
+
+        // During cold start, CAPBridgeViewController.loadView() can run inside
+        // SceneDelegate's makeKeyAndVisible(), which would reclaim key status
+        // right after we return. Re-assert key window on the next main tick.
+        if plugin.bridge?.viewController?.viewIfLoaded?.window == nil {
+            DispatchQueue.main.async { [weak self, weak newWindow] in
+                guard let self, let newWindow, self.privacyProtectionWindow === newWindow else { return }
+                newWindow.makeKeyAndVisible()
+            }
         }
     }
 
     private func hidePrivacyProtectionWindowIfNeeded() {
-        guard self.privacyProtectionWindow != nil else { return }
+        guard let windowToHide = self.privacyProtectionWindow else { return }
 
         UIView.animate(withDuration: 0.3, animations: {
-            self.privacyProtectionWindow?.alpha = 0.0
+            windowToHide.alpha = 0.0
         }) { _ in
-            self.privacyProtectionWindow?.isHidden = true
-            self.privacyProtectionWindow?.alpha = 1.0 // Reset alpha for future presentations
-            self.privacyProtectionWindow = nil
+            windowToHide.isHidden = true
+            windowToHide.alpha = 1.0 // Reset alpha for future presentations
+            windowToHide.rootViewController = nil
+            windowToHide.windowScene = nil
+            if self.privacyProtectionWindow === windowToHide {
+                self.privacyProtectionWindow = nil
+                self.privacyProtectionVC = nil
+            }
         }
     }
 }
